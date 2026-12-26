@@ -1,5 +1,11 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\System\Library;
 
 /**
@@ -39,17 +45,24 @@ class Ngenius
     public const VOID_ENDPOINT            = '/transactions/outlets/%s/orders/%s/payments/%s/cancel';
     public const CANCEL_ENDPOINT          = '/transactions/outlets/%s/orders/%s/cancel';
     /**
-     *
-     * @var session,curl,config
+     * @var \Opencart\System\Library\Session
      */
-    public $session;
-    public $url;
-    private $config;
+    public \Opencart\System\Library\Session $session;
+
+    /**
+     * @var \Opencart\System\Library\Url
+     */
+    public \Opencart\System\Library\Url $url;
+
+    /**
+     * @var \Opencart\System\Engine\Config
+     */
+    private \Opencart\System\Engine\Config $config;
 
     /**
      * constructor
      */
-    public function __construct($registry)
+    public function __construct(\Opencart\System\Engine\Registry $registry)
     {
         $this->session = $registry->get('session');
         $this->url     = $registry->get('url');
@@ -60,7 +73,7 @@ class Ngenius
      * Retrieve apikey and outletReferenceId empty or not
      * @return bool
      */
-    public function isComplete()
+    public function isComplete(): bool
     {
         return !empty($this->getApiKey()) && !empty($this->getOutletReferenceId());
     }
@@ -69,7 +82,7 @@ class Ngenius
      * Gets Identity Url
      * @return string
      */
-    public function getIdentityUrl()
+    public function getIdentityUrl(): string
     {
         if ($this->getEnvironment() === 'uat') {
             return self::UAT_IDENTITY_URL;
@@ -82,25 +95,25 @@ class Ngenius
      * Gets Payment Action
      * @return string
      */
-    public function getPaymentAction()
+    public function getPaymentAction(): string
     {
-        return $this->config->get('payment_ngenius_payment_action');
+        return (string)$this->config->get('payment_ngenius_payment_action');
     }
 
     /**
      * Gets Environment
      * @return string
      */
-    public function getEnvironment()
+    public function getEnvironment(): string
     {
-        return $this->config->get('payment_ngenius_environment');
+        return (string)$this->config->get('payment_ngenius_environment');
     }
 
     /**
      * Gets Api Url
      * @return string
      */
-    public function getApiUrl()
+    public function getApiUrl(): string
     {
         if ($this->getEnvironment() == "uat") {
             $api_url = $this->config->get('payment_ngenius_uat_api_url');
@@ -108,14 +121,14 @@ class Ngenius
             $api_url = $this->config->get('payment_ngenius_live_api_url');
         }
 
-        return $api_url;
+        return (string)$api_url;
     }
 
     /**
      * Gets Outlet Reference Id
      * @return string
      */
-    public function getOutletReferenceId()
+    public function getOutletReferenceId(): string
     {
         $outletReferenceId = $this->config->get('payment_ngenius_outlet_ref');
         $currency          = $this->session->data['currency'] ?? '';
@@ -125,7 +138,7 @@ class Ngenius
             $outletReferenceId = $extraOutlets[$key];
         }
 
-        return $outletReferenceId;
+        return (string)$outletReferenceId;
     }
 
     /**
@@ -159,7 +172,7 @@ class Ngenius
      * Gets Order Request URL
      * @return string
      */
-    public function getOrderRequestUrl()
+    public function getOrderRequestUrl(): string
     {
         $endpoint = sprintf(self::ORDER_ENDPOINT, $this->getOutletReferenceId());
 
@@ -169,7 +182,7 @@ class Ngenius
     /**
      * @return mixed
      */
-    public function getConfig()
+    public function getConfig(): mixed
     {
         return $this->config;
     }
@@ -181,7 +194,7 @@ class Ngenius
      *
      * @return string
      */
-    public function getFetchRequestUrl($order_ref)
+    public function getFetchRequestUrl(string $order_ref): string
     {
         $endpoint = sprintf(self::FETCH_ENDPOINT, $this->getOutletReferenceId(), $order_ref);
 
@@ -196,21 +209,21 @@ class Ngenius
      *
      * @return string
      */
-    public function getOrderCaptureUrl($order_ref, $payment_ref)
+    public function getOrderCaptureUrl($order_ref, $payment_ref): string
     {
         $endpoint = sprintf(self::CAPTURE_ENDPOINT, $this->getOutletReferenceId(), $order_ref, $payment_ref);
 
         return $this->getApiUrl() . $endpoint;
     }
 
-    public function getOrderStatusUrl($orderRef)
+    public function getOrderStatusUrl(string $orderRef): string
     {
         $endpoint = sprintf(self::ORDER_STATUS_ENDPOINT, $this->getOutletReferenceId(), $orderRef);
 
         return $this->getApiUrl() . $endpoint;
     }
 
-    public function getOrderCancelUrl($orderRef)
+    public function getOrderCancelUrl(string $orderRef): string
     {
         $endpoint = sprintf(self::CANCEL_ENDPOINT, $this->getOutletReferenceId(), $orderRef);
 
@@ -226,7 +239,7 @@ class Ngenius
      *
      * @return string
      */
-    public function getOrderRefundUrl($order_ref, $payment_ref, $transaction_id)
+    public function getOrderRefundUrl(string $order_ref, string $payment_ref, string $transaction_id): string
     {
         $endpoint = sprintf(
             self::REFUND_ENDPOINT,
@@ -239,14 +252,16 @@ class Ngenius
         return $this->getApiUrl() . $endpoint;
     }
 
-    public function getPurchaseRefundUrl($order_ref, $payment_ref, $transaction_id)
+    public function getPurchaseRefundUrl(string $order_ref, string $payment_ref, string $transaction_id): string
     {
+        // Note: PURCHASE_REFUND_ENDPOINT only has 3 placeholders (outlet, order, payment).
+        // $transaction_id is intentionally not interpolated here; the parameter is kept
+        // for call-site symmetry with getOrderRefundUrl().
         $endpoint = sprintf(
             self::PURCHASE_REFUND_ENDPOINT,
             $this->getOutletReferenceId(),
             $order_ref,
-            $payment_ref,
-            $transaction_id
+            $payment_ref
         );
 
         return $this->getApiUrl() . $endpoint;
@@ -260,7 +275,7 @@ class Ngenius
      *
      * @return string
      */
-    public function getOrderVoidUrl($order_ref, $payment_ref)
+    public function getOrderVoidUrl(string $order_ref, string $payment_ref): string
     {
         $endpoint = sprintf(self::VOID_ENDPOINT, $this->getOutletReferenceId(), $order_ref, $payment_ref);
 
@@ -271,7 +286,7 @@ class Ngenius
      * Is debug on?
      * @return boolean
      */
-    public function isDebugOn()
+    public function isDebugOn(): bool
     {
         return (bool)$this->config->get('payment_ngenius_debug');
     }
@@ -281,7 +296,7 @@ class Ngenius
      *
      * @param string $text
      */
-    public function debug($text)
+    public function debug(string $text): void
     {
         if ($this->isDebugOn()) {
             $logger = new Log('ngenius.log');
@@ -293,7 +308,7 @@ class Ngenius
      * Ngenius Order Status
      * @return array
      */
-    public function ngeniusOrderStatus()
+    public function ngeniusOrderStatus(): array
     {
         $lang = (int)$this->config->get('config_language_id');
 
@@ -316,11 +331,12 @@ class Ngenius
     /**
      * Get Order status Id
      *
-     * @param string $name
+     * @param \Opencart\System\Engine\Controller|\Opencart\System\Engine\Model $controller
+     * @param string $status
      *
-     * @return type
+     * @return int
      */
-    public function getOrderStatusId($controller, $status)
+    public function getOrderStatusId(object $controller, string $status): int
     {
         $controller->load->model('extension/ngenius/payment/ngenius');
 

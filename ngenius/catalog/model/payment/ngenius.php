@@ -1,5 +1,11 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\Catalog\Model\Extension\Ngenius\Payment;
 
 use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
@@ -23,6 +29,7 @@ class Ngenius extends Model
     public const NGENIUS_CAPTURED   = 'CAPTURED';
     public const NGENIUS_PURCHASED  = 'PURCHASED';
     public const NGENIUS_FAILED     = 'FAILED';
+    public const NGENIUS_STATES_IN_PROGRESS = ['STARTED', 'AWAIT_3DS', 'AWAIT3DS', 'PENDING'];
     public const EXTENSION_LITERAL  = "extension/ngenius/payment/ngenius";
     public const CHECKOUT_LITERAL   = "checkout/order";
     public const CAPTURE_LITERAL    = "cnp:capture";
@@ -39,9 +46,12 @@ class Ngenius extends Model
 
     /**
      *
+     * @param array $address
+     * @param float|int|null $total
+     *
      * @return array
      */
-    public function getMethods($address, $total = null)
+    public function getMethods(array $address = [], float|int|null $total = null): array
     {
         $this->load->language('extension/ngenius/payment/ngenius');
 
@@ -66,20 +76,59 @@ class Ngenius extends Model
     /**
      * Insert data to the ngenius table
      *
-     * @param type $data
+     * @param array $data
      *
-     * @return last inserted id
+     * @return int last inserted id
      */
-    public function insertOrderInfo(array $data)
+    public function insertOrderInfo(array $data): int
     {
+        $walletColumns = $this->buildWalletMetadataSet($data);
+
         $this->db->query(
             "INSERT INTO `" . DB_PREFIX . "ngenius_networkinternational`
-             SET order_id = {$data['order_id']}, amount = {$data['amount']}, currency = '{$data['currency']}',
-              reference = '{$data['reference']}', action = '{$data['action']}', state = '{$data['state']}',
-               status = '{$data['status']}' "
+             SET order_id = " . (int)$data['order_id'] . ", amount = " . (float)$data['amount'] . ",
+              currency = '" . $this->db->escape((string)$data['currency']) . "',
+              reference = '" . $this->db->escape((string)$data['reference']) . "',
+              action = '" . $this->db->escape((string)$data['action']) . "',
+              state = '" . $this->db->escape((string)$data['state']) . "',
+              status = '" . $this->db->escape((string)$data['status']) . "' {$walletColumns}"
         );
 
         return $this->db->getLastId();
+    }
+
+    /**
+     * Builds a SQL fragment for the KSA wallet metadata columns
+     * (is_saudi_payment_enabled, is_samsung_pay_v2, masked_virtual_pan).
+     *
+     * Uses array_key_exists()/null coalescing so callers are never required
+     * to provide these fields, and no "Undefined array key" warnings are
+     * thrown for standard UAE orders or non-wallet KSA payments.
+     *
+     * @param array $data
+     *
+     * @return string
+     */
+    private function buildWalletMetadataSet(array $data): string
+    {
+        $sql = '';
+
+        if (array_key_exists('is_saudi_payment_enabled', $data)) {
+            $value = $data['is_saudi_payment_enabled'];
+            $sql   .= ", is_saudi_payment_enabled = " . ($value === null ? 'NULL' : "'" . (int)$value . "'");
+        }
+
+        if (array_key_exists('is_samsung_pay_v2', $data)) {
+            $value = $data['is_samsung_pay_v2'];
+            $sql   .= ", is_samsung_pay_v2 = " . ($value === null ? 'NULL' : "'" . (int)$value . "'");
+        }
+
+        if (array_key_exists('masked_virtual_pan', $data)) {
+            $value = $data['masked_virtual_pan'];
+            $sql   .= ", masked_virtual_pan = " . ($value === null ? 'NULL' : "'" . $this->db->escape($value) . "'");
+        }
+
+        return $sql;
     }
 
     /**
@@ -100,15 +149,16 @@ class Ngenius extends Model
 
     /**
      * Get order statues Id
-     * @return array
+     * @return int
      */
-    public function getNgeniusStatusId(string $status)
+    public function getNgeniusStatusId(string $status): int
     {
         $get_result = $this->db->query(
-            "SELECT order_status_id FROM `" . DB_PREFIX . "order_status` WHERE name LIKE '%$status%'"
+            "SELECT order_status_id FROM `" . DB_PREFIX . "order_status` WHERE name LIKE '%"
+            . $this->db->escape($status) . "%'"
         );
 
-        return $get_result->row['order_status_id'];
+        return (int)$get_result->row['order_status_id'];
     }
 
     /**
@@ -116,9 +166,9 @@ class Ngenius extends Model
      *
      * @param int $order_id
      *
-     * @return reult set
+     * @return mixed
      */
-    public function getOrder(int $order_id)
+    public function getOrder(int $order_id): mixed
     {
         return $this->db->query(
             "SELECT * FROM `" . DB_PREFIX . "ngenius_networkinternational` WHERE order_id = {$order_id}"
@@ -131,32 +181,48 @@ class Ngenius extends Model
      * @param array $data
      * @param int $nid
      *
-     * @return result set
+     * @return mixed
      */
-    public function updateTable(array $data, int $nid)
+    public function updateTable(array $data, int $nid): mixed
     {
         if ($nid == 0) {
             throw new \Exception('Invalid nid provided: ' . $nid);
         }
 
+        $walletColumns = $this->buildWalletMetadataSet($data);
+
         return $this->db->query(
             self::UPDATE_LITERAL . DB_PREFIX
-            . "ngenius_networkinternational SET state = '{$data['state']}',
-             status = '{$data['status']}', payment_id = '{$data['payment_id']}',
-              captured_amt = '{$data['captured_amt']}' WHERE nid = '{$nid}' "
+            . "ngenius_networkinternational SET state = '" . $this->db->escape((string)$data['state']) . "',
+             status = '" . $this->db->escape((string)$data['status']) . "',
+             payment_id = '" . $this->db->escape((string)$data['payment_id']) . "',
+              captured_amt = '" . $this->db->escape((string)$data['captured_amt']) . "' {$walletColumns}
+              WHERE nid = '{$nid}' "
         );
     }
 
     /**
      * Insert data to the table
      *
-     * @param type $customer_id
-     * @param type $description
-     * @param type $amount
-     * @param type $order_id
+     * @param int $customer_id
+     * @param string $description
+     * @param float|string $amount
+     * @param int $order_id
+     *
+     * @return void
      */
-    public function addTransaction($customer_id, $description = '', $amount = '', $order_id = 0)
+    public function addTransaction(int $customer_id, string $description = '', float|string $amount = '', int $order_id = 0): void
     {
+        // The amount column of this table is the customer's store credit. The module's own
+        // records (a JSON description) keep their amount in the description and add no credit.
+        $details = json_decode($description, true);
+
+        if (is_array($details)) {
+            $details['amount'] = (float)$amount;
+            $description       = (string)json_encode($details);
+            $amount            = 0;
+        }
+
         $this->db->query(
             "INSERT INTO " . DB_PREFIX . "customer_transaction SET customer_id = '"
             . (int)$customer_id . "', order_id = '" . (int)$order_id . "', description = '" . $this->db->escape(
@@ -172,14 +238,14 @@ class Ngenius extends Model
      *
      * @return array
      */
-    public function fetchOrder(string $where)
+    public function fetchOrder(string $where): array
     {
         $get_result = $this->db->query("SELECT * FROM `" . DB_PREFIX . "ngenius_networkinternational` WHERE $where");
 
         return $get_result->rows;
     }
 
-    public function quantityReduce($order_id)
+    public function quantityReduce(int $order_id): void
     {
         $this->load->model('checkout/order');
         $order_products = $this->model_checkout_order->getProducts($order_id);
@@ -316,12 +382,12 @@ class Ngenius extends Model
     }
 
     /**
-     * @param $payment_result
-     * @param $order
+     * @param array $payment_result
+     * @param array $order
      *
      * @return void
      */
-    public function declineOrder($payment_result, $order): void
+    public function declineOrder(array $payment_result, array $order): void
     {
         $this->orderStatus = $this->ngenius::NG_DECLINED;
         $this->load->model(self::CHECKOUT_LITERAL);
@@ -347,6 +413,15 @@ class Ngenius extends Model
             $order_item   = $this->getOrder($order['order_id']);
             $redirect_url = '';
 
+            if ($order_item->num_rows && $this->isOutcomeRecorded($order_item->row, $apiProcessor)) {
+                // The return address was opened again: the outcome is already recorded, nothing is added.
+                return $this->url->link(
+                    in_array($order_item->row['status'], [NgeniusTools::NG_FAILED, 'Canceled'], true)
+                        ? 'checkout/failure'
+                        : 'checkout/success'
+                );
+            }
+
             $orderTotals = $this->model_checkout_order->getTotals($this->session->data['order_id']);
 
             $customerStoreCredit = 0.00;
@@ -357,10 +432,12 @@ class Ngenius extends Model
                 }
             }
 
+            // Only the store credit the customer used is taken off the balance; the payment
+            // itself is recorded below without touching it.
             $this->addTransaction(
                 $order['customer_id'],
                 "Order ID: #" . $order['order_id'],
-                $customerStoreCredit - (float)end($orderTotals)['value'],
+                $customerStoreCredit,
                 $order['order_id']
             );
         } else {
@@ -414,6 +491,20 @@ class Ngenius extends Model
             $data_table['payment_id']   = $payment_id;
             $data_table['captured_amt'] = $captured_amt;
             $data_table['state']        = $this->ngeniusState;
+
+            // Extract KSA payment wallet metadata (Samsung Pay / MADA).
+            //
+            // IMPORTANT: ApiProcessor::getPaymentResult() only returns the
+            // *nested* `_embedded.payment[0]` sub-object. `isSaudiPaymentEnabled`
+            // and `isSamsungPayV2` are returned by N-Genius at the *order root*
+            // level, so extracting from $payment_result alone always yields
+            // null here - silently overwriting the correct values captured
+            // during the initial insert with NULL on every callback/redirect.
+            // We must extract from the full raw order response instead
+            // (ApiProcessor::getResponse()), which Validate::extractWalletMetadata()
+            // then waterfalls through (root -> nested payment -> paymentMethod).
+            $data_table = array_merge($data_table, Validate::extractWalletMetadata($apiProcessor->getResponse()));
+
             if (!empty($capture_id)) {
                 $comment = json_encode(array('captureId' => $capture_id));
             } else {
@@ -436,6 +527,25 @@ class Ngenius extends Model
         return false;
     }
 
+
+    /**
+     * @param array $ngeniusOrder row from the module's order table
+     * @param ApiProcessor $apiProcessor
+     *
+     * @return bool true when the payment outcome of the order has already been recorded
+     */
+    private function isOutcomeRecorded(array $ngeniusOrder, ApiProcessor $apiProcessor): bool
+    {
+        $status   = $ngeniusOrder['status'] ?? '';
+        $awaiting = [NgeniusTools::NG_PENDING, NgeniusTools::NG_PBL_PENDING, 'n-genius-Cron', 'n-genius-PBL-Cron'];
+
+        if (in_array($status, $awaiting, true)) {
+            return false;
+        }
+
+        // A failed attempt can still be followed by a successful one on the same reference.
+        return !($status === NgeniusTools::NG_FAILED && $apiProcessor->isPaymentConfirmed());
+    }
 
     /**
      * @param string $action
@@ -485,11 +595,29 @@ class Ngenius extends Model
 
         $this->load->model(self::CHECKOUT_LITERAL);
 
-        $order_info   = $this->getNGeniusOrder($order_ref);
+        $order_info = $this->getNGeniusOrder($order_ref);
+
+        // The status could not be read, the gateway does not know the reference,
+        // or the payment is still in progress: nothing is recorded, so the
+        // order stays pending and the cron settles it once the outcome is known.
+        $payment_state = is_array($order_info)
+            ? ($order_info[self::EMBEDDED_LITERAL]['payment'][0]['state'] ?? null)
+            : null;
+
+        if (!is_string($payment_state) || in_array($payment_state, self::NGENIUS_STATES_IN_PROGRESS, true)) {
+            $this->ngenius->debug(
+                'N-GENIUS: Payment outcome not confirmed on return'
+                . (is_string($payment_state) ? ' (state ' . $payment_state . ')' : '')
+                . ', order left pending'
+            );
+
+            return ['error' => 'Payment outcome not confirmed', 'unconfirmed' => true];
+        }
+
         $apiProcessor = new ApiProcessor($order_info);
 
         if (!isset($this->session->data['order_id'])) {
-            $order = $this->fetchOrder("reference = '$order_ref'");
+            $order = $this->fetchOrder("reference = '" . $this->db->escape($order_ref) . "'");
 
             if (empty($order)) {
                 $this->response->redirect($this->url->link('checkout/failure'));
@@ -544,18 +672,60 @@ class Ngenius extends Model
 
         $httpTransfer->build($request->tokenRequest());
 
-        $token = NgeniusHTTPCommon::placeRequest($httpTransfer);
+        try {
+            $token = NgeniusHTTPCommon::placeRequest($httpTransfer);
+        } catch (\Throwable $error) {
+            $this->ngenius->debug('N-GENIUS: Token request failed: ' . $error->getMessage());
+
+            return false;
+        }
 
         if (is_string($token)) {
             $token = Validate::tokenValidate($token);
+
+            if (!is_string($token)) {
+                $this->ngenius->debug('N-GENIUS: Could not retrieve token: ' . ($token['error'] ?? ''));
+
+                return false;
+            }
 
             $httpTransfer->setPaymentHeaders($token);
 
             $httpTransfer->build($request->fetchOrder($ngeniusReference));
 
-            return Validate::orderValidate(
-                NgeniusHTTPCommon::placeRequest($httpTransfer)
-            );
+            try {
+                $response_enc = NgeniusHTTPCommon::placeRequest($httpTransfer);
+            } catch (\Throwable $error) {
+                $this->ngenius->debug('N-GENIUS: Order status request failed: ' . $error->getMessage());
+
+                return false;
+            }
+
+            if (!is_string($response_enc)) {
+                return false;
+            }
+
+            // --- DEBUG LOGGING: order-status/webhook payload sentinel from N-Genius ---
+            // This method is the shared entry point for order status checks
+            // (admin "getTransaction" and cron polling) and the customer
+            // redirect/webhook callback (processRedirect). Log sentinel
+            // markers for the KSA wallet metadata fields only - no raw
+            // payload body is ever logged. Gated by the module's debug
+            // setting via $this->ngenius->debug(), and never throws when the
+            // fields are absent (standard UAE orders / non-wallet KSA
+            // payments).
+            $decodedResponse = json_decode($response_enc, true);
+
+            if (is_array($decodedResponse)) {
+                $this->ngenius->debug(
+                    Validate::formatDebugPayload('Order Status Check / Webhook (getNGeniusOrder)', $decodedResponse)
+                );
+            } else {
+                $this->ngenius->debug('N-Genius Order Status Check Error: Gateway returned non-array payload.');
+            }
+            // --- END DEBUG LOGGING ---
+
+            return Validate::orderValidate($response_enc);
         }
 
         return false;
@@ -599,13 +769,24 @@ class Ngenius extends Model
 
             try {
                 $this->ngenius->debug("N-GENIUS: Processing {$logPrefix} order #" . $ngeniusOrder['order_id']);
+                $pendingStatus          = $ngeniusOrder['status'];
                 $ngeniusOrder['status'] = $statusLabel;
                 $this->updateTable($ngeniusOrder, $ngeniusOrder['nid']);
 
                 $ngeniusReference = $ngeniusOrder['reference'];
                 $orderInfo        = $this->getNGeniusOrder($ngeniusReference);
 
-                if (isset($orderInfo[self::EMBEDDED_LITERAL]['payment']) && is_array(
+                if (!is_array($orderInfo) || !is_array($orderInfo[self::EMBEDDED_LITERAL]['payment'][0] ?? null)) {
+                    // Unreadable, failed or error status reply (no payment result): put the
+                    // order back so a later run retries it.
+                    $ngeniusOrder['status'] = $pendingStatus;
+                    $this->updateTable($ngeniusOrder, $ngeniusOrder['nid']);
+                    $this->ngenius->debug(
+                        "N-GENIUS: {$logPrefix} could not read the order status for order #"
+                        . $ngeniusOrder['order_id'] . ", skipped and left pending"
+                        . (is_string($orderInfo) ? ' (gateway message: ' . $orderInfo . ')' : '')
+                    );
+                } elseif (isset($orderInfo[self::EMBEDDED_LITERAL]['payment']) && is_array(
                         $orderInfo[self::EMBEDDED_LITERAL]['payment']
                     )) {
                     $paymentResult = $orderInfo[self::EMBEDDED_LITERAL]['payment'][0];
@@ -642,7 +823,7 @@ class Ngenius extends Model
                 } else {
                     $this->ngenius->debug("N-GENIUS: {$logPrefix} Payment result not found");
                 }
-            } catch (\Exception $error) {
+            } catch (\Throwable $error) {
                 $this->ngenius->debug("N-GENIUS: {$logPrefix} Exception " . $error->getMessage());
             }
 
@@ -655,7 +836,7 @@ class Ngenius extends Model
     /**
      * Wrapper for standard cron processing.
      */
-    public function processCron($orders): void
+    public function processCron(array $orders): void
     {
         $this->processCronOrders($orders, 'Cron', 'n-genius-Cron');
     }
@@ -663,7 +844,7 @@ class Ngenius extends Model
     /**
      * Wrapper for PBL cron processing with expiry check.
      */
-    public function processPBLCron($orders): void
+    public function processPBLCron(array $orders): void
     {
         $this->processCronOrders($orders, 'PBL Cron', 'n-genius-PBL-Cron', true);
     }

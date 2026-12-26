@@ -1,5 +1,11 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\Admin\Model\Extension\Ngenius\Payment;
 
 use Ngenius\NgeniusCommon\NgeniusHTTPCommon;
@@ -59,13 +65,60 @@ class Ngenius extends Model
                  ADD COLUMN `expiry_date` DATETIME NOT NULL DEFAULT 0 COMMENT 'Invoice Expiry Days' AFTER `captured_amt`"
             );
         }
+
+        // Add KSA wallet metadata columns (Samsung Pay / MADA) if missing.
+        $this->addColumnIfNotExists(
+            'ngenius_networkinternational',
+            'is_saudi_payment_enabled',
+            "TINYINT(1) NULL DEFAULT NULL COMMENT 'KSA - Saudi Payment Enabled Flag'",
+            'expiry_date'
+        );
+
+        $this->addColumnIfNotExists(
+            'ngenius_networkinternational',
+            'is_samsung_pay_v2',
+            "TINYINT(1) NULL DEFAULT NULL COMMENT 'KSA - Samsung Pay V2 Flag'",
+            'is_saudi_payment_enabled'
+        );
+
+        $this->addColumnIfNotExists(
+            'ngenius_networkinternational',
+            'masked_virtual_pan',
+            "VARCHAR(64) NULL DEFAULT NULL COMMENT 'KSA - Masked Virtual PAN (MADA/Samsung Pay)'",
+            'is_samsung_pay_v2'
+        );
+    }
+
+    /**
+     * Safely adds a column to a table if it does not already exist, preventing
+     * duplicate column SQL errors on repeated install/upgrade calls.
+     *
+     * @param string $table      Table name without prefix.
+     * @param string $column     Column name to add.
+     * @param string $definition Column definition (type, null, default, comment).
+     * @param string $after      Column to place the new column after.
+     *
+     * @return void
+     */
+    private function addColumnIfNotExists(string $table, string $column, string $definition, string $after): void
+    {
+        $query = $this->db->query(
+            "SHOW COLUMNS FROM `" . DB_PREFIX . $table . "` LIKE '" . $this->db->escape($column) . "'"
+        );
+
+        if (!$query->num_rows) {
+            $this->db->query(
+                "ALTER TABLE `" . DB_PREFIX . $table . "`
+                 ADD COLUMN `" . $column . "` " . $definition . " AFTER `" . $after . "`"
+            );
+        }
     }
 
 
     /**
      * uninstall
      */
-    public function uninstall()
+    public function uninstall(): void
     {
         // No uninstall actions
     }
@@ -101,13 +154,29 @@ class Ngenius extends Model
     }
 
     /**
+     * Get order details from table by gateway reference
+     *
+     * @param string $reference
+     *
+     * @return mixed
+     */
+    public function getOrderByReference(string $reference): mixed
+    {
+        $sql   = "SELECT * FROM " . DB_PREFIX . "ngenius_networkinternational"
+                 . " WHERE reference = '" . $this->db->escape($reference) . "'";
+        $query = $this->db->query($sql);
+
+        return $query->row;
+    }
+
+    /**
      * Insert data to the ngenius table
      *
-     * @param type $data
+     * @param array $data
      *
-     * @return last inserted id
+     * @return int last inserted id
      */
-    public function insertOrderInfo(array $data)
+    public function insertOrderInfo(array $data): int
     {
         $exists = $this->db->query(
             "SELECT order_id FROM `" . DB_PREFIX . "ngenius_networkinternational` WHERE order_id = " . (int)$data['order_id']
@@ -117,18 +186,25 @@ class Ngenius extends Model
             // Optional: Update the existing record
             $this->db->query(
                 "UPDATE `" . DB_PREFIX . "ngenius_networkinternational`
-				 SET amount = {$data['amount']}, currency = '{$data['currency']}',
-					 reference = '{$data['reference']}', action = '{$data['action']}', state = '{$data['state']}',
-					 status = '{$data['status']}'
-				 WHERE order_id = {$data['order_id']}"
+				 SET amount = " . (float)$data['amount'] . ",
+					 currency = '" . $this->db->escape((string)$data['currency']) . "',
+					 reference = '" . $this->db->escape((string)$data['reference']) . "',
+					 action = '" . $this->db->escape((string)$data['action']) . "',
+					 state = '" . $this->db->escape((string)$data['state']) . "',
+					 status = '" . $this->db->escape((string)$data['status']) . "'
+				 WHERE order_id = " . (int)$data['order_id']
             );
         } else {
             // Insert new record
             $this->db->query(
                 "INSERT INTO `" . DB_PREFIX . "ngenius_networkinternational`
-				 SET order_id = {$data['order_id']}, amount = {$data['amount']}, currency = '{$data['currency']}',
-					  reference = '{$data['reference']}', action = '{$data['action']}', state = '{$data['state']}',
-					   status = '{$data['status']}', expiry_date = '{$data['expiry_date']}'"
+				 SET order_id = " . (int)$data['order_id'] . ", amount = " . (float)$data['amount'] . ",
+					 currency = '" . $this->db->escape((string)$data['currency']) . "',
+					 reference = '" . $this->db->escape((string)$data['reference']) . "',
+					 action = '" . $this->db->escape((string)$data['action']) . "',
+					 state = '" . $this->db->escape((string)$data['state']) . "',
+					 status = '" . $this->db->escape((string)$data['status']) . "',
+					 expiry_date = '" . $this->db->escape((string)$data['expiry_date']) . "'"
             );
         }
 
@@ -154,8 +230,12 @@ class Ngenius extends Model
     /**
      * Get the refunded transaction details
      *
+     * @param int $orderId
+     * @param string $parentCaptureId
+     *
+     * @return float
      */
-    public function getRefundedTransaction($orderId, $parentCaptureId)
+    public function getRefundedTransaction(int $orderId, string $parentCaptureId): float
     {
         $customerTransactions = $this->getCustomerTransaction($orderId);
         $refundAmount         = 0;
@@ -185,26 +265,59 @@ class Ngenius extends Model
     {
         $query = '';
         if (isset($data_table['captured_amt'])) {
-            $query = ", captured_amt = '{$data_table['captured_amt']}'";
+            $query = ", captured_amt = '" . $this->db->escape((string)$data_table['captured_amt']) . "'";
+        }
+
+        // KSA wallet metadata (Samsung Pay / MADA) - only updated when supplied,
+        // and safely stored as NULL when absent from the N-Genius API response.
+        if (array_key_exists('is_saudi_payment_enabled', $data_table)) {
+            $isSaudiPaymentEnabled = $data_table['is_saudi_payment_enabled'];
+            $query                .= ", is_saudi_payment_enabled = "
+                . ($isSaudiPaymentEnabled === null ? 'NULL' : "'" . (int)$isSaudiPaymentEnabled . "'");
+        }
+
+        if (array_key_exists('is_samsung_pay_v2', $data_table)) {
+            $isSamsungPayV2 = $data_table['is_samsung_pay_v2'];
+            $query          .= ", is_samsung_pay_v2 = "
+                . ($isSamsungPayV2 === null ? 'NULL' : "'" . (int)$isSamsungPayV2 . "'");
+        }
+
+        if (array_key_exists('masked_virtual_pan', $data_table)) {
+            $maskedVirtualPan = $data_table['masked_virtual_pan'];
+            $query            .= ", masked_virtual_pan = "
+                . ($maskedVirtualPan === null ? 'NULL' : "'" . $this->db->escape($maskedVirtualPan) . "'");
         }
 
         return $this->db->query(
             self::UPDATE_LITERAL . DB_PREFIX
-            . "ngenius_networkinternational SET state = '{$data_table['state']}',
-             status = '{$data_table['status']}' {$query}  WHERE order_id = '{$order_id}' "
+            . "ngenius_networkinternational SET state = '" . $this->db->escape((string)$data_table['state']) . "',
+             status = '" . $this->db->escape((string)$data_table['status']) . "' {$query}
+             WHERE order_id = '{$order_id}' "
         );
     }
 
     /**
      * Insert data to the table
      *
-     * @param type $customer_id
-     * @param type $description
-     * @param type $amount
-     * @param type $order_id
+     * @param int $customer_id
+     * @param string $description
+     * @param float|string $amount
+     * @param int $order_id
+     *
+     * @return void
      */
-    public function addTransaction($customer_id, $description = '', $amount = '', $order_id = 0): void
+    public function addTransaction(int $customer_id, string $description = '', float|string $amount = '', int $order_id = 0): void
     {
+        // The amount column of this table is the customer's store credit. The module's own
+        // records (a JSON description) keep their amount in the description and add no credit.
+        $details = json_decode($description, true);
+
+        if (is_array($details)) {
+            $details['amount'] = (float)$amount;
+            $description       = (string)json_encode($details);
+            $amount            = 0;
+        }
+
         $this->db->query(
             "INSERT INTO " . DB_PREFIX . "customer_transaction SET customer_id = '"
             . (int)$customer_id . "', order_id = '" . (int)$order_id . "', description = '" . $this->db->escape(
@@ -219,7 +332,8 @@ class Ngenius extends Model
     public function getNgeniusStatusId(string $status): int
     {
         $get_result = $this->db->query(
-            "SELECT order_status_id FROM `" . DB_PREFIX . "order_status` WHERE name LIKE '%$status%'"
+            "SELECT order_status_id FROM `" . DB_PREFIX . "order_status` WHERE name LIKE '%"
+            . $this->db->escape($status) . "%'"
         );
 
         return (int)$get_result->row['order_status_id'];
@@ -228,8 +342,12 @@ class Ngenius extends Model
     /**
      * Add to Order History
      *
+     * @param int $order_id
+     * @param int $order_status_id
+     * @param string $comment
+     * @param bool $notify
      */
-    public function addOrderHistory($order_id, $order_status_id, $comment = '', $notify = false): void
+    public function addOrderHistory(int $order_id, int $order_status_id, string $comment = '', bool $notify = false): void
     {
         $this->db->query(
             "UPDATE `" . DB_PREFIX . "order` SET order_status_id = '"
@@ -245,13 +363,13 @@ class Ngenius extends Model
     }
 
     /**
-     * @param $order_id
-     * @param $state
-     * @param $status
+     * @param int|string $order_id
+     * @param string $state
+     * @param string $status
      *
      * @return void
      */
-    public function updateOrderStateAndStatus($order_id, $state, $status): void
+    public function updateOrderStateAndStatus(int|string $order_id, string $state, string $status): void
     {
         $this->db->query(
             "UPDATE `" . DB_PREFIX . "ngenius_networkinternational`
@@ -274,8 +392,9 @@ class Ngenius extends Model
     /**
      * Update to product table
      *
+     * @param array $order_products
      */
-    public function updateProduct($order_products): void
+    public function updateProduct(array $order_products): void
     {
         $this->load->model('sale/order');
         foreach ($order_products as $order_product) {
@@ -301,11 +420,11 @@ class Ngenius extends Model
     }
 
     /**
-     * @param $ngeniusReference
+     * @param string $ngeniusReference
      *
      * @return array|string|bool
      */
-    public function getNGeniusOrder($ngeniusReference): array|string|bool
+    public function getNGeniusOrder(string $ngeniusReference): array|string|bool
     {
         $this->ngenius = new NgeniusTools($this->registry);
 
@@ -318,18 +437,26 @@ class Ngenius extends Model
 
         $httpTransfer->build($request->tokenRequest());
 
-        $token = NgeniusHTTPCommon::placeRequest($httpTransfer);
+        try {
+            $token = NgeniusHTTPCommon::placeRequest($httpTransfer);
 
-        if (is_string($token)) {
-            $token = Validate::tokenValidate($token);
+            if (is_string($token)) {
+                $token = Validate::tokenValidate($token);
 
-            $httpTransfer->setPaymentHeaders($token);
+                if (!is_string($token)) {
+                    return false;
+                }
 
-            $httpTransfer->build($request->fetchOrder($ngeniusReference));
+                $httpTransfer->setPaymentHeaders($token);
 
-            return Validate::orderValidate(
-                NgeniusHTTPCommon::placeRequest($httpTransfer)
-            );
+                $httpTransfer->build($request->fetchOrder($ngeniusReference));
+
+                $response_enc = NgeniusHTTPCommon::placeRequest($httpTransfer);
+
+                return is_string($response_enc) ? Validate::orderValidate($response_enc) : false;
+            }
+        } catch (\Throwable $error) {
+            $this->ngenius->debug('N-GENIUS: Order status request failed: ' . $error->getMessage());
         }
 
         return false;

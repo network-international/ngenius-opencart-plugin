@@ -1,5 +1,11 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\Catalog\Controller\Extension\Ngenius\Payment;
 
 use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
@@ -53,6 +59,15 @@ class Ngenius extends Controller
                 '',
                 true
             );
+            $data['aft_enabled'] = (bool)$this->config->get('payment_ngenius_aft_enabled');
+            $data['text_ngenius_confirm'] = $this->language->get('text_ngenius_confirm');
+            $data['text_beneficiary_details'] = $this->language->get('text_beneficiary_details');
+            $data['button_confirm'] = $this->language->get('button_confirm');
+            $data['entry_recipient_name'] = $this->language->get('entry_recipient_name');
+            $data['entry_purpose_of_payment'] = $this->language->get('entry_purpose_of_payment');
+            $data['error_recipient_name_required'] = $this->language->get('error_recipient_name_required');
+            $data['ngenius_recipient_name'] = '';
+            $data['ngenius_purpose_of_payment'] = '';
         } else {
             $data['error'] = 'Not configured properly!';
         }
@@ -71,6 +86,25 @@ class Ngenius extends Controller
         unset($this->session->data['payment_initiated']);
 
         if ($this->request->server['REQUEST_METHOD'] == 'POST') {
+            $this->load->language(self::EXTENSION_LITERAL);
+
+            if ($this->isAftRecipientNameMissing()) {
+                $data['error'] = $this->language->get('error_recipient_name_required');
+                $data['action'] = $this->url->link('extension/ngenius/payment/ngenius|process', '', true);
+                $data['aft_enabled'] = true;
+                $data['text_ngenius_confirm'] = $this->language->get('text_ngenius_confirm');
+                $data['text_beneficiary_details'] = $this->language->get('text_beneficiary_details');
+                $data['button_confirm'] = $this->language->get('button_confirm');
+                $data['entry_recipient_name'] = $this->language->get('entry_recipient_name');
+                $data['entry_purpose_of_payment'] = $this->language->get('entry_purpose_of_payment');
+                $data['error_recipient_name_required'] = $this->language->get('error_recipient_name_required');
+                $data['ngenius_recipient_name'] = trim((string)($this->request->post['ngenius_recipient_name'] ?? ''));
+                $data['ngenius_purpose_of_payment'] = trim((string)($this->request->post['ngenius_purpose_of_payment'] ?? ''));
+                $this->response->setOutput($this->load->view(self::EXTENSION_LITERAL, $data));
+
+                return;
+            }
+
             $this->load->model(self::CHECKOUT_LITERAL);
 
             $ngenius = new \Opencart\System\Library\Ngenius($this->registry);
@@ -93,17 +127,18 @@ class Ngenius extends Controller
 
             if ($token && is_string($token) && $order) {
                 $paymentAction = $ngenius->getPaymentAction();
+                $aftCheckoutData = $this->getAftCheckoutData();
 
                 $requestArr = [];
                 switch ($paymentAction) {
                     case 'sale':
-                        $requestArr = $request->saleRequest($order);
+                        $requestArr = $request->saleRequest($order, $aftCheckoutData);
                         break;
                     case 'authorize':
-                        $requestArr = $request->authRequest($order);
+                        $requestArr = $request->authRequest($order, $aftCheckoutData);
                         break;
                     case 'purchase':
-                        $requestArr = $request->purchaseRequest($order);
+                        $requestArr = $request->purchaseRequest($order, $aftCheckoutData);
                         break;
                     default:
                         break;
@@ -112,7 +147,35 @@ class Ngenius extends Controller
                 $httpTransfer->build($requestArr);
                 $httpTransfer->setPaymentHeaders($token);
 
-                $payment = Validate::paymentUrlValidate(NgeniusHTTPCommon::placeRequest($httpTransfer));
+                $response_enc = NgeniusHTTPCommon::placeRequest($httpTransfer);
+
+                // --- DEBUG LOGGING: raw order-creation payload from N-Genius ---
+                // Right after receiving the response, log sentinel markers
+                // for the KSA wallet metadata fields (no raw payload body is
+                // ever logged). Gated by the module's debug setting via
+                // $ngenius->debug(), and never throws when the fields are
+                // absent (standard UAE orders / non-wallet KSA payments).
+                $decodedResponse = json_decode($response_enc, true);
+                $walletMetadata  = [];
+
+                if (is_array($decodedResponse)) {
+                    $ngenius->debug(
+                        Validate::formatDebugPayload('Order Creation Response (process)', $decodedResponse)
+                    );
+
+                    // Extract KSA payment wallet metadata (Samsung Pay / MADA)
+                    // from the raw N-Genius response. Validate::extractWalletMetadata()
+                    // performs a root-first, nested-payment-fallback waterfall
+                    // lookup and safely casts the values, so no "Undefined
+                    // array key" warnings are thrown when the fields are
+                    // absent (standard UAE orders or non-wallet KSA payments).
+                    $walletMetadata = Validate::extractWalletMetadata($decodedResponse);
+                } else {
+                    $ngenius->debug('N-Genius Checkout Error: Gateway returned non-array payload.');
+                }
+                // --- END DEBUG LOGGING ---
+
+                $payment      = Validate::paymentUrlValidate($response_enc);
 
                 if (isset($payment['data']) && isset($payment['url'])) {
                     $this->order_status = $ngenius::NG_PENDING;
@@ -124,6 +187,9 @@ class Ngenius extends Controller
                     $data['action']    = $payment['data']['action'];
                     $data['state']     = $payment['data']['state'];
                     $data['status']    = $this->order_status;
+
+                    $data = array_merge($data, $walletMetadata);
+
 
                     $this->load->model(self::EXTENSION_LITERAL);
 
@@ -138,7 +204,7 @@ class Ngenius extends Controller
                             $msg,
                             false
                         );
-                    } catch (Exception $ex) {
+                    } catch (\Exception $ex) {
                         echo '<p>Please check your SMTP configuration!</p>';
                         echo $ex->getMessage();
                         exit;
@@ -155,7 +221,7 @@ class Ngenius extends Controller
 
                     try {
                         $this->model_extension_ngenius_payment_ngenius->insertOrderInfo($data);
-                    } catch (Exception $ex) {
+                    } catch (\Exception $ex) {
                         $this->response->redirect($this->url->link('checkout/failure'));
                         exit;
                     }
@@ -163,6 +229,10 @@ class Ngenius extends Controller
 
                     $this->response->redirect($redirect_uri);
                 } else {
+                    if (!is_string($payment) || $payment === '') {
+                        // Failed, timed out or unreadable order reply.
+                        $payment = Validate::INVALID_RESPONSE_LITERAL;
+                    }
                     echo "<h3><strong>Error: $payment</strong></h3>";
                     echo '<br>';
                     echo 'Use the browser back button to try again<br>';
@@ -194,17 +264,55 @@ class Ngenius extends Controller
         }
 
         $redirect_url = $this->url->link('checkout');
-        $order_ref    = $this->request->get['ref'];
+        $order_ref    = $this->request->get['ref'] ?? null;
+        if (isset($order_ref) && (!is_string($order_ref) || !preg_match('/^[A-Za-z0-9-]{1,64}$/', $order_ref))) {
+            $this->response->redirect($this->url->link('checkout/failure'));
+
+            return;
+        }
         if (isset($order_ref)) {
             $this->load->model(self::EXTENSION_LITERAL);
 
             $redirectData = $this->model_extension_ngenius_payment_ngenius->processRedirect($order_ref);
+
+            if (!empty($redirectData['unconfirmed'])) {
+                $this->showPaymentUnconfirmed();
+
+                return;
+            }
 
             if (!isset($redirectData['error'])) {
                 $redirect_url = $redirectData['redirect_url'];
             }
         }
         $this->response->redirect($redirect_url);
+    }
+
+    /**
+     * Message page for a return whose payment outcome is not known yet.
+     * Nothing is recorded against the order here.
+     *
+     * @return void
+     */
+    private function showPaymentUnconfirmed(): void
+    {
+        $this->load->language(self::EXTENSION_LITERAL);
+
+        $data['heading_title'] = $this->language->get('heading_payment_unconfirmed');
+        $data['text_error']    = $this->language->get('error_payment_unconfirmed');
+        $data['breadcrumbs']   = [];
+        $data['continue']      = $this->url->link('common/home', 'language=' . $this->config->get('config_language'));
+
+        $this->document->setTitle($data['heading_title']);
+
+        $data['column_left']    = $this->load->controller('common/column_left');
+        $data['column_right']   = $this->load->controller('common/column_right');
+        $data['content_top']    = $this->load->controller('common/content_top');
+        $data['content_bottom'] = $this->load->controller('common/content_bottom');
+        $data['footer']         = $this->load->controller('common/footer');
+        $data['header']         = $this->load->controller('common/header');
+
+        $this->response->setOutput($this->load->view('error/not_found', $data));
     }
 
     /**
@@ -225,5 +333,31 @@ class Ngenius extends Controller
 
         $this->model_extension_ngenius_payment_ngenius->processCron($orders);
         $this->model_extension_ngenius_payment_ngenius->processPBLCron($pblOrders);
+    }
+
+    /**
+     * Collects optional checkout fields for AFT payload enrichment.
+     */
+    protected function getAftCheckoutData(): array
+    {
+        if (!(bool)$this->config->get('payment_ngenius_aft_enabled')) {
+            return [];
+        }
+
+        return [
+            'recipientName' => $this->request->post['ngenius_recipient_name'] ?? '',
+            'purposeOfPayment' => $this->request->post['ngenius_purpose_of_payment'] ?? '',
+            'purposeOfPaymentFallback' => (string)$this->config->get('payment_ngenius_aft_purpose_fallback'),
+            'paymentFacilitatorName' => (string)$this->config->get('payment_ngenius_aft_payfac_name'),
+        ];
+    }
+
+    protected function isAftRecipientNameMissing(): bool
+    {
+        if (!(bool)$this->config->get('payment_ngenius_aft_enabled')) {
+            return false;
+        }
+
+        return trim((string)($this->request->post['ngenius_recipient_name'] ?? '')) === '';
     }
 }

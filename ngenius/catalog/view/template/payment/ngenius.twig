@@ -1,11 +1,15 @@
+{#
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ #}
 {% if error %}
     <div class="alert alert-danger alert-dismissible">Payment Error: {{ error }}</div>
 {% else %}
 
     <div class="container">
         <div class="row align-items-center form-group">
-            <strong class="text-left">Please proceed to "Confirm". Then you will be redirected to N-Genius Online by
-                Network.</strong>
+            <strong class="text-left">{{ text_ngenius_confirm }}</strong>
         </div>
         <img src="/extension/ngenius/admin/view/image/payment/ngenius_logo.png" alt="N-Genius Online Logo"
              style="height: 18px; vertical-align: middle; margin-right: 10px;"/>
@@ -13,18 +17,55 @@
 
     <form class="my-3 row align-items-center form-group" action="{{ action }}" method="post"
           name="ngenius_online_payment" id="ngenius_online_payment">
+        {% if aft_enabled %}
+            <div class="col-12 mb-3">
+                <hr style="margin-bottom: 0.5rem;"/>
+                <h6 style="font-weight: 600; margin-bottom: 0.75rem;">{{ text_beneficiary_details }}</h6>
+            </div>
+            <div class="form-group col-12 mb-3">
+                <label for="ngenius-recipient-name">{{ entry_recipient_name }} <span class="text-danger">*</span></label>
+                <input type="text" maxlength="30" id="ngenius-recipient-name" name="ngenius_recipient_name"
+                       value="{{ ngenius_recipient_name|default('') }}" class="form-control"/>
+                <div id="ngenius-recipient-name-error" class="text-danger" style="display:none; margin-top:4px;">
+                    {{ error_recipient_name_required }}
+                </div>
+            </div>
+            <div class="form-group col-12 mb-3">
+                <label for="ngenius-purpose-of-payment">{{ entry_purpose_of_payment }}</label>
+                <input type="text" maxlength="12" id="ngenius-purpose-of-payment" name="ngenius_purpose_of_payment"
+                       value="{{ ngenius_purpose_of_payment|default('') }}" class="form-control"/>
+            </div>
+        {% endif %}
         <div class="buttons text-center">
             <div class="pull-right">
-                <input type="button" value="Confirm" class="btn btn-primary"/>
+                <input type="button" id="ngenius-confirm-btn" value="{{ button_confirm }}" class="btn btn-primary"/>
             </div>
         </div>
     </form>
     <script type='text/javascript'>
       $(function () {
-        $('input[type=button]').click(function () {
-          $('form#ngenius_online_payment').submit()
-          $('input[type=button]').attr('disabled', true)
-        })
+        var aftEnabled = {{ aft_enabled ? 'true' : 'false' }};
+
+        $('#ngenius-confirm-btn').on('click', function () {
+          if (aftEnabled) {
+            var recipientName = $.trim($('#ngenius-recipient-name').val());
+            if (recipientName === '') {
+              $('#ngenius-recipient-name').addClass('is-invalid');
+              $('#ngenius-recipient-name-error').show();
+              $('#ngenius-recipient-name').focus();
+              return;
+            }
+          }
+          $('#ngenius-confirm-btn').prop('disabled', true);
+          $('form#ngenius_online_payment').submit();
+        });
+
+        $('#ngenius-recipient-name').on('input', function () {
+          if ($.trim($(this).val()) !== '') {
+            $(this).removeClass('is-invalid');
+            $('#ngenius-recipient-name-error').hide();
+          }
+        });
       })
     </script>
 {% endif %}
