@@ -1,5 +1,11 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\Admin\Controller\Extension\Ngenius\Report;
 
 use Opencart\System\Engine\Controller;
@@ -9,7 +15,7 @@ class Ngenius extends Controller
     public const REPORT_EXTENSION_LITERAL = "extension/ngenius/report/ngenius";
     public const TOKEN_LITERAL            = "user_token=";
 
-    public function index()
+    public function index(): void
     {
         $this->load->language(self::REPORT_EXTENSION_LITERAL);
 
@@ -19,7 +25,7 @@ class Ngenius extends Controller
         $this->getList();
     }
 
-    protected function getList()
+    protected function getList(): void
     {
         $filter_amount       = '';
         $filter_order_id     = '';
@@ -193,17 +199,16 @@ class Ngenius extends Controller
 
         $data['user_token'] = $this->session->data['user_token'];
 
-        $pagination        = new Pagination();
-        $pagination->total = $order_total;
-        $pagination->page  = $page;
-        $pagination->limit = $this->config->get('config_limit_admin');
-        $pagination->url   = $this->url->link(
-            self::REPORT_EXTENSION_LITERAL,
-            self::TOKEN_LITERAL . $this->session->data['user_token'] . '&page={page}',
-            true
-        );
-
-        $data['pagination'] = $pagination->render();
+        $data['pagination'] = $this->load->controller('common/pagination', [
+            'total' => $order_total,
+            'page'  => $page,
+            'limit' => $this->config->get('config_limit_admin'),
+            'url'   => $this->url->link(
+                self::REPORT_EXTENSION_LITERAL,
+                self::TOKEN_LITERAL . $this->session->data['user_token'] . '&page={page}',
+                true
+            ),
+        ]);
         $data['results']    = sprintf(
             $this->language->get('text_pagination'),
             ($order_total) ? (($page - 1) * $this->config->get('config_limit_admin')) + 1 : 0,
@@ -237,33 +242,6 @@ class Ngenius extends Controller
         $data['actions'] = array('SALE' => 'SALE', 'AUTH' => 'AUTH');
 
 
-        // API login
-        $data['catalog'] = $this->request->server['HTTPS'] ? HTTPS_CATALOG : HTTP_CATALOG;
-
-        // API login
-        $this->load->model('user/api');
-
-        $api_info = $this->model_user_api->getApi($this->config->get('config_api_id'));
-
-        if ($api_info && $this->user->hasPermission('modify', 'sale/order')) {
-            $session = new Session($this->config->get('session_engine'), $this->registry);
-
-            $session->start();
-
-            $this->model_user_api->deleteApiSessionBySessonId($session->getId());
-
-            $this->model_user_api->addApiSession(
-                $api_info['api_id'],
-                $session->getId(),
-                $this->request->server['REMOTE_ADDR']
-            );
-
-            $session->data['api_id'] = $api_info['api_id'];
-
-            $data['api_token'] = $session->getId();
-        } else {
-            $data['api_token'] = '';
-        }
 
         $data['header']      = $this->load->controller('common/header');
         $data['column_left'] = $this->load->controller('common/column_left');

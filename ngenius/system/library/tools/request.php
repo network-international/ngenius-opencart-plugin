@@ -1,9 +1,19 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 namespace Opencart\System\Library\Tools;
 
 use Ngenius\NgeniusCommon\Formatter\ValueFormatter;
 use Ngenius\NgeniusCommon\NgeniusUtilities;
+
+require_once __DIR__ . '/aft_name_parser.php';
+
+use Opencart\System\Library\Tools\AftNameParser;
 
 /**
  * Request class
@@ -12,16 +22,16 @@ class Request
 {
     /**
      *
-     * @var object library class
+     * @var \Opencart\System\Library\Ngenius library class
      */
-    private $library;
+    private \Opencart\System\Library\Ngenius $library;
     public const REDIRECT_EXTENSION_LITERAL = "extension/ngenius/payment/ngenius";
 
     /**
      *
-     * @param object $library
+     * @param \Opencart\System\Library\Ngenius $library
      */
-    public function __construct($library)
+    public function __construct(\Opencart\System\Library\Ngenius $library)
     {
         $this->library = $library;
     }
@@ -46,9 +56,9 @@ class Request
      *
      * @return array
      */
-    public function saleRequest(array $order): array
+    public function saleRequest(array $order, array $aftData = []): array
     {
-        return $this->actionRequest($order, 'SALE');
+        return $this->actionRequest($order, 'SALE', $aftData);
     }
 
     /**
@@ -58,9 +68,9 @@ class Request
      *
      * @return array
      */
-    public function purchaseRequest(array $order): array
+    public function purchaseRequest(array $order, array $aftData = []): array
     {
-        return $this->actionRequest($order, 'PURCHASE');
+        return $this->actionRequest($order, 'PURCHASE', $aftData);
     }
 
     /**
@@ -70,9 +80,23 @@ class Request
      *
      * @return array
      */
-    public function authRequest(array $order)
+    public function authRequest(array $order, array $aftData = [])
     {
-        return $this->actionRequest($order, 'AUTH');
+        return $this->actionRequest($order, 'AUTH', $aftData);
+    }
+
+    /**
+     * Sanitizes a URL by stripping characters that are not valid within a
+     * URL. Replacement for the PHP 8.1-deprecated / PHP 8.4-removed
+     * FILTER_SANITIZE_URL filter.
+     *
+     * @param string $url
+     *
+     * @return string
+     */
+    private static function sanitizeUrl(string $url): string
+    {
+        return preg_replace('/[^-a-zA-Z0-9:\/?#\[\]@!$&\'()*+,;=%._~]/', '', $url) ?? '';
     }
 
     /**
@@ -81,7 +105,7 @@ class Request
      *
      * @return array
      */
-    private function actionRequest(array $order, string $action): array
+    private function actionRequest(array $order, string $action, array $aftData = []): array
     {
         $outletReferenceId = $this->library->getOutletReferenceId();
 
@@ -91,7 +115,7 @@ class Request
             ? $order['shipping_iso_code_2'] : ($order['payment_iso_code_2'] ?? '');
         $utilities    = new NgeniusUtilities();
 
-        return [
+        $request = [
             'data'   => [
                 'action'                 => $action,
                 'amount'                 => [
@@ -99,14 +123,12 @@ class Request
                     'value'        => $amount,
                 ],
                 'merchantAttributes'     => [
-                    'redirectUrl'          => filter_var(
-                        $this->library->url->link(self::REDIRECT_EXTENSION_LITERAL, '', true),
-                        FILTER_SANITIZE_URL
+                    'redirectUrl'          => self::sanitizeUrl(
+                        $this->library->url->link(self::REDIRECT_EXTENSION_LITERAL, '', true)
                     ),
                     'skipConfirmationPage' => true,
-                    'cancelUrl'            => filter_var(
-                        $this->library->url->link('common/home', '', true),
-                        FILTER_SANITIZE_URL
+                    'cancelUrl'            => self::sanitizeUrl(
+                        $this->library->url->link('checkout/checkout', '', true)
                     ),
                     'cancelText'           => 'Continue Shopping',
                 ],
@@ -119,8 +141,8 @@ class Request
                     'address2'    => !empty($order['shipping_address_2'])
                         ? $order['shipping_address_2'] : $order['payment_address_2'],
                     'city'        => !empty($order['shipping_city']) ? $order['shipping_city'] : $order['payment_city'],
-                    'stateCode'   => !empty($order['shipping_zone']) ? $order['shipping_zone'] : $order['shipping_zone'],
-                    'postalCode'  => !empty($order['shipping_postcode']) ? $order['shipping_postcode'] : $order['shipping_postcode'],
+                    'stateCode'   => !empty($order['shipping_zone']) ? $order['shipping_zone'] : ($order['payment_zone'] ?? ''),
+                    'postalCode'  => !empty($order['shipping_postcode']) ? $order['shipping_postcode'] : ($order['payment_postcode'] ?? ''),
                     'countryCode' => $countryCode
                 ],
                 'merchantOrderReference' => $order['order_id'],
@@ -137,6 +159,90 @@ class Request
             'method' => 'POST',
             'uri'    => $this->library->getOrderRequestUrl(),
         ];
+
+        $aftInternationalData = $this->buildAftInternationalData($order, $aftData, $countryCode);
+
+        if (!empty($aftInternationalData)) {
+            $request['data']['aftInternationalData'] = $aftInternationalData;
+        }
+
+        return $request;
+    }
+
+    /**
+     * Assemble the aftInternationalData block for cross-border Visa AFT compliance.
+     *
+     * CT token block:
+     *   Tag 5F 03 → senderName        (30 bytes / AN)  — from billing name
+     *   Tag 5F 04 → senderAddress     (35 bytes / AN)  — from billing address
+     *   Tag 5F 0A → recipientName     (30 bytes / AN)  — customer-provided at checkout
+     *
+     * SK token block:
+     *   Tag 57 82 → purposeOfPayment  (12 bytes / AN)  — customer input / merchant fallback
+     *
+     * SJ token block (Account Owner — parsed from billing name via AftNameParser):
+     *   Tag 05 83 → accountOwnerFirstName  (35 bytes / AN)
+     *   Tag 05 84 → accountOwnerMiddleName (35 bytes / AN)
+     *   Tag 05 85 → accountOwnerLastName   (35 bytes / AN)
+     *
+     * @param array  $order       OpenCart order row.
+     * @param array  $aftData     AFT checkout data from getAftCheckoutData().
+     * @param string $countryCode ISO-3166-1 alpha-2 sender country.
+     * @return array              Assembled aftInternationalData array, or [] when AFT is off.
+     */
+    private function buildAftInternationalData(array $order, array $aftData, string $countryCode): array
+    {
+        if (empty($aftData)) {
+            return [];
+        }
+
+        // CT 5F 03 — Sender Name (billing first + last)
+        $billingName = trim(($order['payment_firstname'] ?? '') . ' ' . ($order['payment_lastname'] ?? ''));
+        $senderName  = $billingName !== ''
+            ? $billingName
+            : trim(($order['firstname'] ?? '') . ' ' . ($order['lastname'] ?? ''));
+
+        // CT 5F 04 — Sender Address
+        $senderAddress = $order['payment_address_1'] ?? '';
+
+        $senderCity = $order['payment_city'] ?? '';
+
+        $senderCountry = $order['payment_iso_code_2'] ?? '';
+
+        // CT 5F 0A — Recipient Name (customer-provided at checkout)
+        $recipientName = trim((string) ($aftData['recipientName'] ?? ''));
+
+        // SK 57 82 — Purpose of Payment (customer input, fall back to merchant setting)
+        $purposeOfPayment = trim((string) ($aftData['purposeOfPayment'] ?? ''));
+        if ($purposeOfPayment === '') {
+            $purposeOfPayment = trim((string) ($aftData['purposeOfPaymentFallback'] ?? ''));
+        }
+
+        // SJ 05 83 / 05 84 / 05 85 — Account Owner parsed from billing name
+        [$accountOwnerFirstName, $accountOwnerMiddleName, $accountOwnerLastName]
+            = AftNameParser::splitFullName($senderName);
+
+        $fmt = [AftNameParser::class, 'formatValue'];
+
+        $result = [
+            'senderName'             => $fmt($senderName, 30),         // CT 5F 03
+            'senderAddress'          => $fmt($senderAddress, 35),      // CT 5F 04
+            'senderCity'             => $fmt($senderCity, 35),
+            'senderCountry'          => $fmt($senderCountry, 2),
+            'recipientName'          => $fmt($recipientName, 30),      // CT 5F 0A
+            'purposeOfPayment'       => $fmt($purposeOfPayment, 12),   // SK 57 82
+            'accountOwnerFirstName'  => $fmt($accountOwnerFirstName, 35),  // SJ 05 83
+            'accountOwnerMiddleName' => $fmt($accountOwnerMiddleName, 35), // SJ 05 84
+            'accountOwnerLastName'   => $fmt($accountOwnerLastName, 35),   // SJ 05 85
+        ];
+
+        // Optional: PayFac name — omit when empty
+        $payFacName = $fmt((string) ($aftData['paymentFacilitatorName'] ?? ''), 25);
+        if ($payFacName !== '') {
+            $result['paymentFacilitatorName'] = $payFacName;
+        }
+
+        return $result;
     }
 
     /**
@@ -206,12 +312,12 @@ class Request
      *
      * @param array $order_item
      * @param float $amount
-     * @param type $capture_id
-     * @param null $url
+     * @param string $capture_id
+     * @param string|null $url
      *
      * @return array
      */
-    public function refundOrder(array $order_item, float $amount, $capture_id, $url = null): array
+    public function refundOrder(array $order_item, float $amount, string $capture_id, ?string $url = null): array
     {
         $currencyCode = $order_item['currency'];
         $amount       = ValueFormatter::floatToIntRepresentation($currencyCode, $amount);
@@ -257,7 +363,7 @@ class Request
         ];
     }
 
-    public function voidPurchase(array $order_item, float $amount, $capture_id): array
+    public function voidPurchase(array $order_item, float $amount, string $capture_id): array
     {
         $currencyCode = $order_item['currency'];
         $amount       = ValueFormatter::floatToIntRepresentation($currencyCode, $amount);
@@ -302,7 +408,7 @@ class Request
         ];
     }
 
-    public function getPluginVersion()
+    public function getPluginVersion(): string
     {
         $extensionPath   = 'extension/ngenius/';
         $installJsonPath = $extensionPath . 'install.json';

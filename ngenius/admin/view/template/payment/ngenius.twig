@@ -1,3 +1,8 @@
+{#
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ #}
 {{ header }}{{ column_left }}
 <div id="content">
     <div class="page-header">
@@ -24,6 +29,12 @@
                 <button type="button" class="close" data-dismiss="alert">&times;</button>
             </div>
         {% endif %}
+        {% if success %}
+            <div class="alert alert-success alert-dismissible"><i
+                        class="fa fa-check-circle"></i> {{ success }}
+                <button type="button" class="close" data-dismiss="alert">&times;</button>
+            </div>
+        {% endif %}
         <div class="border panel panel-default">
             <div class="border-bottom panel-heading">
                 <h5 class="m-3 panel-title"><em class="fa fa-pencil"></em> {{ text_edit }}
@@ -34,8 +45,12 @@
                     <div class="row form-group mb-3">
                         <div class="col-sm-12">
                             <div {{ id_text_align }}>
-                                Don’t have credentials yet? Click
-                                <a href="{{ ngenius_onboarding_url }}" target="_blank" {{ url_text_style }}>here</a>
+                                Don't have credentials yet?<br>
+                                For UAE, Click
+                                <a href="{{ ngenius_onboarding_url_uae }}" target="_blank" {{ url_text_style }}>here</a>
+                                to get started with Network International and gain access to N-Genius<sup>TM</sup> payments for OpenCart.<br>
+                                For KSA, Click
+                                <a href="{{ ngenius_onboarding_url_ksa }}" target="_blank" {{ url_text_style }}>here</a>
                                 to get started with Network International and gain access to N-Genius<sup>TM</sup> payments for OpenCart.
                             </div>
                         </div>
@@ -188,8 +203,51 @@
                                for="input-total"><span data-toggle="tooltip"
                                                        title="{{ api_key }}">{{ api_key }}</span></label>
                         <div class="col-sm-4">
-                            <input type="text" name="payment_ngenius_api_key" value="{{ payment_ngenius_api_key }}"
-                                   placeholder="{{ api_key }}" id="input-total" class="form-control"/>
+                            <input type="password" name="payment_ngenius_api_key" value=""
+                                   placeholder="{% if payment_ngenius_api_key_saved %}{{ api_key_saved }}{% else %}{{ api_key }}{% endif %}"
+                                   autocomplete="new-password" id="input-total" class="form-control"/>
+                        </div>
+                    </div>
+                    <div class="my-4 row align-items-center form-group">
+                        <label class="col-form-label d-flex flex-row-reverse col-sm-2 col-form-label control-label"
+                               for="input-aft-enabled">{{ aft_global_toggle }}</label>
+                        <div class="col-sm-2">
+                            <select name="payment_ngenius_aft_enabled" id="input-aft-enabled" class="form-control">
+                                {% if payment_ngenius_aft_enabled %}
+                                    <option value="1" selected="selected">{{ text_enabled }}</option>
+                                    <option value="0">{{ text_disabled }}</option>
+                                {% else %}
+                                    <option value="1">{{ text_enabled }}</option>
+                                    <option value="0" selected="selected">{{ text_disabled }}</option>
+                                {% endif %}
+                            </select>
+                        </div>
+                    </div>
+                    <div class="my-4 row align-items-center form-group aft-config-field">
+                        <label class="col-form-label d-flex flex-row-reverse col-sm-2 col-form-label control-label"
+                               for="input-aft-payfac-name">
+                            <span data-toggle="tooltip" title="{{ aft_payfac_name_help }}">{{ aft_payfac_name }} <span class="text-danger">*</span></span>
+                        </label>
+                        <div class="col-sm-4">
+                            <input type="text" maxlength="25" name="payment_ngenius_aft_payfac_name"
+                                   value="{{ payment_ngenius_aft_payfac_name }}" placeholder="{{ aft_payfac_name }}"
+                                   id="input-aft-payfac-name" class="form-control"
+                                   {% if payment_ngenius_aft_enabled %}required="required"{% endif %}/>
+                            <small class="form-text text-muted">{{ aft_required_inline_text }}</small>
+                        </div>
+                    </div>
+                    <div class="my-4 row align-items-center form-group aft-config-field">
+                        <label class="col-form-label d-flex flex-row-reverse col-sm-2 col-form-label control-label"
+                               for="input-aft-purpose-fallback">
+                            <span data-toggle="tooltip" title="{{ aft_purpose_fallback_help }}">{{ aft_purpose_fallback }} <span class="text-danger">*</span></span>
+                        </label>
+                        <div class="col-sm-4">
+                            <input type="text" maxlength="12" name="payment_ngenius_aft_purpose_fallback"
+                                   value="{{ payment_ngenius_aft_purpose_fallback }}"
+                                   placeholder="{{ aft_purpose_fallback }}" id="input-aft-purpose-fallback"
+                                   class="form-control"
+                                   {% if payment_ngenius_aft_enabled %}required="required"{% endif %}/>
+                            <small class="form-text text-muted">{{ aft_required_inline_text }}</small>
                         </div>
                     </div>
                     <div class="my-4 row align-items-center form-group">
@@ -337,6 +395,28 @@
     const formGroup = $(e.currentTarget).closest('div.form-group')
     formGroup.remove()
   })
+
+  const toggleAftFields = () => {
+    const isAftEnabled = $('#input-aft-enabled').val() === '1'
+    const aftFields = $('.aft-config-field')
+    const payfacInput = $('#input-aft-payfac-name')
+    const fallbackInput = $('#input-aft-purpose-fallback')
+
+    if (isAftEnabled) {
+      aftFields.show()
+      aftFields.find('input, select, textarea').prop('disabled', false)
+      payfacInput.prop('required', true)
+      fallbackInput.prop('required', true)
+    } else {
+      aftFields.hide()
+      aftFields.find('input, select, textarea').prop('disabled', true)
+      payfacInput.prop('required', false)
+      fallbackInput.prop('required', false)
+    }
+  }
+
+  $('#input-aft-enabled').on('change', toggleAftFields)
+  toggleAftFields()
 </script>
 
 {{ footer }}

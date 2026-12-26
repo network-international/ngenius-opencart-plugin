@@ -1,7 +1,13 @@
 <?php
 
+/*
+ * Copyright (c) 2026 Network International LLC (www.network.ae)
+ *
+ * Released under the MIT License. See LICENSE.md.
+ */
+
 // Heading
-$_['heading_title'] = 'N-Genius Online by Network - 1.2.2';
+$_['heading_title'] = 'N-Genius Online by Network - 1.3.0';
 
 // Text
 $_['text_extension'] = 'Extensions';
@@ -33,6 +39,7 @@ $_['text_purchase']              = 'purchase';
 $_['payment_action']             = 'Payment Action';
 $_['outlet_ref']                 = 'Outlet Reference ID';
 $_['api_key']                    = 'API Key';
+$_['api_key_saved']              = 'Saved. Leave blank to keep the current key.';
 $_['debug']                      = 'Debug Log';
 $_['debug_cron']                 = 'Debug Cron';
 $_['text_debug_yes']             = 'Yes';
@@ -43,6 +50,12 @@ $_['uat_api_url_value']          = 'fggdfgfdgdfgfdgdfgfdgdfg';
 $_['live_api_url_text']          = 'Live API URL';
 $_['live_api_url_value']         = 'fggdfgfdgdfgfdgdfgfdgdfg';
 $_['http_version']               = 'HTTP Version';
+$_['aft_global_toggle']          = 'Enable AFT International Data';
+$_['aft_purpose_fallback']       = 'Purpose of Payment Fallback';
+$_['aft_purpose_fallback_help']  = 'Used when customer leaves Purpose of Payment empty (max 12 characters).';
+$_['aft_payfac_name']            = 'Payment Facilitator Name';
+$_['aft_payfac_name_help']       = 'Required when AFT International Data is enabled (max 25 characters).';
+$_['aft_required_inline_text']    = 'Required when AFT International Data is enabled.';
 $_['text_v_none']                = 'CURL_HTTP_VERSION_NONE';
 $_['text_v_1_0']                 = 'CURL_HTTP_VERSION_1_0';
 $_['text_v_1_1']                 = 'CURL_HTTP_VERSION_1_1';
@@ -97,6 +110,9 @@ $_['text_na']        = 'N/A';
 $_['text_confirm_void']    = 'Are you sure you want to void this transaction?';
 $_['text_confirm_capture'] = 'Are you sure you want to capture';
 $_['text_confirm_refund']  = 'Are you sure you want to refund';
+$_['error_permission']     = 'Warning: You do not have permission to modify payment N-Genius!';
+$_['error_aft_payfac_name_required'] = 'Payment Facilitator Name is required when AFT International Data is enabled.';
+$_['error_aft_purpose_fallback_required'] = 'Purpose of Payment Fallback is required when AFT International Data is enabled.';
 
 // Manual Order
 // Text
@@ -116,6 +132,7 @@ $_['column_cancel']   = 'Cancel PBL Order';
 $_['button_pbl']    = 'Send PBL';
 $_['button_cancel'] = 'Cancel PBL';
 
-$_['ngenius_onboarding_url'] = 'https://www.network.ae/en/merchant-solutions/ecommerce-payments/plugins?utm_source=OpenCart&utm_medium=referral&utm_content=link&utm_term=partner-plugins&utm_campaign=opencart-partner';
+$_['ngenius_onboarding_url_uae'] = 'https://apply.network.ae/?channels=NI_WEBSITE&utm_source=OpenCart&utm_medium=referral&utm_content=link&utm_term=partner-plugins&utm_campaign=opencart-partner';
+$_['ngenius_onboarding_url_ksa'] = 'https://self-onboarding.ksa.network.global/';
 $_['id_text_align'] = 'style="margin-left: calc(100% / 12 * 1.6);"';
 $_['url_text_style'] = 'style="font-weight:bold;color:#007bff;text-decoration:underline;"';
