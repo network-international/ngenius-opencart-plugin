@@ -29,6 +29,11 @@ class Ngenius
     public const NG_AUTH_REV    = 'n-genius-Auth-Reversed';
     public const NG_DECLINED    = 'n-genius-Declined';
     /**
+     * Row status only (not an OpenCart order status): the gateway confirmed a payment that
+     * does not match the order, so nothing was recorded and the merchant has to check it.
+     */
+    public const NG_REVIEW      = 'n-genius-Review';
+    /**
      * Config tags
      */
     public const UAT_IDENTITY_URL         = 'https://identity-uat.ngenius-payments.com';
@@ -148,6 +153,14 @@ class Ngenius
     public function getApiKey(): string
     {
         return $this->config->get('payment_ngenius_api_key');
+    }
+
+    /**
+     * Signs the order id used in the customer cancel (Continue Shopping) return URL
+     */
+    public function getCancelToken(int $orderId): string
+    {
+        return hash_hmac('sha256', 'ngenius-cancel-' . $orderId, $this->getApiKey());
     }
 
     /**
@@ -302,6 +315,17 @@ class Ngenius
             $logger = new Log('ngenius.log');
             $logger->write($text);
         }
+    }
+
+    /**
+     * Log entry that is written whether or not debug logging is on
+     *
+     * @param string $text
+     */
+    public function log(string $text): void
+    {
+        $logger = new Log('ngenius.log');
+        $logger->write($text);
     }
 
     /**

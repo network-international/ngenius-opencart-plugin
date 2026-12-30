@@ -109,7 +109,8 @@ class Ngenius extends Model
             $ngenius::NG_AUTH_REV    => $ngenius::NG_AUTH_REV,
             $ngenius::NG_F_REFUNDED  => $ngenius::NG_F_REFUNDED,
             $ngenius::NG_P_REFUNDED  => $ngenius::NG_P_REFUNDED,
-            $ngenius::NG_PBL_PENDING => $ngenius::NG_PBL_PENDING
+            $ngenius::NG_PBL_PENDING => $ngenius::NG_PBL_PENDING,
+            $ngenius::NG_REVIEW      => $ngenius::NG_REVIEW
         );
     }
 }

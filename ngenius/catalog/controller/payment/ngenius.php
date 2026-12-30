@@ -34,6 +34,7 @@ class Ngenius extends Controller
     public const EXTENSION_LITERAL = "extension/ngenius/payment/ngenius";
     public const CHECKOUT_LITERAL  = "checkout/order";
     public const EMBEDDED_LITERAL  = "_embedded";
+    public const CANCEL_SESSION_CACHE = "ngenius_cancel_session_";
 
     private string $order_status;
 
@@ -106,6 +107,22 @@ class Ngenius extends Controller
             }
 
             $this->load->model(self::CHECKOUT_LITERAL);
+            $this->load->model(self::EXTENSION_LITERAL);
+
+            // A payment is only started for an order with no payment yet, or with one that is
+            // still pending or has failed. Starting again replaces the order's payment record,
+            // which must not happen to an order whose payment has an outcome.
+            $ngeniusRow = $this->model_extension_ngenius_payment_ngenius
+                ->getOrder((int)($this->session->data['order_id'] ?? 0))
+                ->row;
+
+            if (!empty($ngeniusRow)
+                && !in_array($ngeniusRow['status'], [NGeniusTools::NG_PENDING, NGeniusTools::NG_FAILED], true)) {
+                unset($this->session->data['order_id']);
+                $this->response->redirect($this->url->link('checkout/checkout'));
+
+                return;
+            }
 
             $ngenius = new \Opencart\System\Library\Ngenius($this->registry);
 
@@ -226,6 +243,11 @@ class Ngenius extends Controller
                         exit;
                     }
 
+                    $this->cache->set(
+                        self::CANCEL_SESSION_CACHE . $data['order_id'],
+                        $this->session->getId(),
+                        (int)$this->config->get('session_expire')
+                    );
 
                     $this->response->redirect($redirect_uri);
                 } else {
@@ -263,7 +285,7 @@ class Ngenius extends Controller
             return;
         }
 
-        $redirect_url = $this->url->link('checkout');
+        $redirect_url = $this->url->link('checkout/checkout');
         $order_ref    = $this->request->get['ref'] ?? null;
         if (isset($order_ref) && (!is_string($order_ref) || !preg_match('/^[A-Za-z0-9-]{1,64}$/', $order_ref))) {
             $this->response->redirect($this->url->link('checkout/failure'));
@@ -313,6 +335,92 @@ class Ngenius extends Controller
         $data['header']         = $this->load->controller('common/header');
 
         $this->response->setOutput($this->load->view('error/not_found', $data));
+    }
+
+    /**
+     * Customer returns from the gateway via Continue Shopping.
+     * The Strict session cookie is not sent on that cross-site navigation, so the original session is resumed
+     * (keeps the login and cart), falling back to rebuilding the cart from the order.
+     */
+    public function cancel(): void
+    {
+        $order_id = (int)($this->request->get['order_id'] ?? 0);
+        $token    = (string)($this->request->get['token'] ?? '');
+
+        $ngenius = new NGeniusTools($this->registry);
+
+        if ($order_id && hash_equals($ngenius->getCancelToken($order_id), $token)) {
+            $cache_key  = self::CANCEL_SESSION_CACHE . $order_id;
+            $session_id = $this->cache->get($cache_key);
+            $session_id = is_string($session_id) ? $session_id : '';
+
+            $this->cache->delete($cache_key);
+
+            if ($session_id !== '' && $this->sessionHasCart($session_id)) {
+                setcookie($this->config->get('session_name'), $session_id, [
+                    'expires'  => 0,
+                    'path'     => $this->config->get('session_path'),
+                    'domain'   => $this->config->get('session_domain'),
+                    'secure'   => $this->request->server['HTTPS'],
+                    'httponly' => false,
+                    'SameSite' => $this->config->get('session_samesite')
+                ]);
+            } elseif (!$this->cart->hasProducts()) {
+                $this->restoreCart($order_id);
+            }
+        }
+
+        $home = $this->url->link('common/home', '', true);
+
+        $this->response->setOutput(
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            . '<meta http-equiv="refresh" content="0;url=' . htmlspecialchars($home, ENT_QUOTES) . '">'
+            . '<script>window.location.replace(' . json_encode($home, JSON_HEX_TAG | JSON_HEX_AMP) . ');</script>'
+            . '</head><body></body></html>'
+        );
+    }
+
+    private function sessionHasCart(string $session_id): bool
+    {
+        $query = $this->db->query(
+            "SELECT `cart_id` FROM `" . DB_PREFIX . "cart` WHERE `session_id` = '"
+            . $this->db->escape($session_id) . "' LIMIT 1"
+        );
+
+        return (bool)$query->num_rows;
+    }
+
+    /**
+     * Re-adds the products of an order to the current session's cart.
+     */
+    private function restoreCart(int $order_id): void
+    {
+        $this->load->model(self::CHECKOUT_LITERAL);
+
+        foreach ($this->model_checkout_order->getProducts($order_id) as $product) {
+            $option = [];
+
+            foreach ($this->model_checkout_order->getOptions($order_id, (int)$product['order_product_id']) as $row) {
+                $option_id = (int)$row['product_option_id'];
+
+                if ($row['type'] === 'checkbox') {
+                    $option[$option_id][] = (int)$row['product_option_value_id'];
+                } elseif (in_array($row['type'], ['select', 'radio', 'image'], true)) {
+                    $option[$option_id] = (int)$row['product_option_value_id'];
+                } else {
+                    $option[$option_id] = $row['value'];
+                }
+            }
+
+            $subscription = $this->model_checkout_order->getSubscription($order_id, (int)$product['order_product_id']);
+
+            $this->cart->add(
+                (int)$product['product_id'],
+                (int)$product['quantity'],
+                $option,
+                (int)($subscription['subscription_plan_id'] ?? 0)
+            );
+        }
     }
 
     /**
