@@ -416,13 +416,50 @@ class Ngenius extends Model
             if ($order_item->num_rows && $this->isOutcomeRecorded($order_item->row, $apiProcessor)) {
                 // The return address was opened again: the outcome is already recorded, nothing is added.
                 return $this->url->link(
-                    in_array($order_item->row['status'], [NgeniusTools::NG_FAILED, 'Canceled'], true)
+                    in_array(
+                        $order_item->row['status'],
+                        [NgeniusTools::NG_FAILED, NgeniusTools::NG_REVIEW, 'Canceled'],
+                        true
+                    )
                         ? 'checkout/failure'
                         : 'checkout/success'
                 );
             }
 
-            $orderTotals = $this->model_checkout_order->getTotals($this->session->data['order_id']);
+            if ($apiProcessor->isPaymentConfirmed()) {
+                $mismatch = $this->findPaymentMismatch(
+                    $order,
+                    $order_item->num_rows ? $order_item->row : [],
+                    $apiProcessor
+                );
+
+                if ($mismatch !== null) {
+                    // The payment is not the one created for this order: the order is not
+                    // settled, and it is marked for the merchant to check.
+                    $this->flagForReview(
+                        $order,
+                        $order_item->num_rows ? $order_item->row : [],
+                        'N-Genius: the gateway confirmed a payment that does not match this order on: '
+                        . $mismatch . '. The payment was not recorded. Check it in the N-Genius portal.'
+                    );
+
+                    return $this->url->link('checkout/failure');
+                }
+            }
+
+            // Only one request records the outcome. One that arrives while another is recording
+            // it (a second tab, a repeated return, the cron) adds nothing.
+            if ($order_item->num_rows && !$this->claimRow(
+                    (int)$order_item->row['nid'],
+                    (string)$order_item->row['status'],
+                    $apiProcessor->isPaymentConfirmed() ? NgeniusTools::NG_PROCESSING : NgeniusTools::NG_FAILED
+                )) {
+                return $this->url->link(
+                    $apiProcessor->isPaymentConfirmed() ? 'checkout/success' : 'checkout/failure'
+                );
+            }
+
+            $orderTotals = $this->model_checkout_order->getTotals($order['order_id']);
 
             $customerStoreCredit = 0.00;
 
@@ -548,6 +585,190 @@ class Ngenius extends Model
     }
 
     /**
+     * Moves a row from one status to another in a single statement.
+     *
+     * @param int $nid
+     * @param string $from status the row was read with
+     * @param string $to
+     *
+     * @return bool true when this request made the change, false when another one got there first
+     */
+    private function claimRow(int $nid, string $from, string $to): bool
+    {
+        $this->db->query(
+            self::UPDATE_LITERAL . DB_PREFIX . "ngenius_networkinternational
+             SET status = '" . $this->db->escape($to) . "'
+             WHERE nid = " . $nid . " AND status = '" . $this->db->escape($from) . "'"
+        );
+
+        return $this->db->countAffected() === 1;
+    }
+
+    /**
+     * Records that the gateway confirmed a payment which was not recorded against the order:
+     * a log entry that does not depend on the debug setting, the row marked for review and a
+     * note in the order history. The order keeps its status and the customer is not notified.
+     *
+     * @param array $order OpenCart order
+     * @param array $ngeniusOrder row from the module's order table
+     * @param string $note
+     *
+     * @return void
+     */
+    private function flagForReview(array $order, array $ngeniusOrder, string $note): void
+    {
+        $this->ngenius->log('N-GENIUS: Order #' . (int)($order['order_id'] ?? 0) . ' - ' . $note);
+
+        // The note is added once, by the request that marks the row.
+        if (!empty($ngeniusOrder['nid']) && !empty($order['order_id']) && $this->claimRow(
+                (int)$ngeniusOrder['nid'],
+                (string)($ngeniusOrder['status'] ?? ''),
+                NgeniusTools::NG_REVIEW
+            )) {
+            $this->model_checkout_order->addHistory(
+                (int)$order['order_id'],
+                (int)($order['order_status_id'] ?? 0),
+                $note,
+                false
+            );
+        }
+    }
+
+    /**
+     * A confirmed payment came back on a reference with no row, which happens when the shopper
+     * started the payment again and then paid on the earlier payment page. The payment is not
+     * recorded. If the gateway names an order that is still awaiting its payment, that order is
+     * marked for the merchant to check, so that the cron does not decline it.
+     *
+     * @param string $order_ref
+     * @param array $order_info gateway order
+     *
+     * @return void
+     */
+    private function flagUnrecordedPayment(string $order_ref, array $order_info): void
+    {
+        $merchantReference = $order_info['merchantOrderReference'] ?? null;
+        $merchantReference = is_scalar($merchantReference) ? trim((string)$merchantReference) : '';
+
+        if (!ctype_digit($merchantReference)) {
+            return;
+        }
+
+        $ngeniusOrder = $this->getOrder((int)$merchantReference)->row;
+        $order        = $this->model_checkout_order->getOrder((int)$merchantReference);
+
+        if (empty($ngeniusOrder) || !$order
+            || !in_array($ngeniusOrder['status'] ?? '', [NgeniusTools::NG_PENDING, NgeniusTools::NG_FAILED, 'n-genius-Cron'], true)) {
+            return;
+        }
+
+        $this->flagForReview(
+            $order,
+            $ngeniusOrder,
+            'N-Genius: the gateway confirmed a payment on an earlier payment reference for this order ('
+            . $order_ref . '). The payment was not recorded. Check it in the N-Genius portal.'
+        );
+    }
+
+    /**
+     * Checks that a confirmed gateway order is the payment the module created for the order,
+     * before the order is settled.
+     *
+     * @param array $order OpenCart order
+     * @param array $ngeniusOrder row from the module's order table
+     * @param ApiProcessor $apiProcessor
+     *
+     * @return string|null what did not match, or null when the payment belongs to the order
+     */
+    private function findPaymentMismatch(array $order, array $ngeniusOrder, ApiProcessor $apiProcessor): ?string
+    {
+        $response = $apiProcessor->getResponse();
+        $orderId  = (int)($order['order_id'] ?? 0);
+
+        if ($orderId === 0 || $orderId !== (int)($ngeniusOrder['order_id'] ?? 0)) {
+            return 'order id';
+        }
+
+        // Fields the gateway reply does not carry are not compared.
+        $reference = $response['reference'] ?? null;
+
+        if (is_string($reference) && $reference !== ''
+            && strcasecmp($reference, (string)($ngeniusOrder['reference'] ?? '')) !== 0) {
+            return 'payment reference';
+        }
+
+        $merchantReference = $response['merchantOrderReference'] ?? null;
+
+        if (is_scalar($merchantReference) && trim((string)$merchantReference) !== ''
+            && trim((string)$merchantReference) !== (string)$orderId) {
+            return 'merchant order reference';
+        }
+
+        $gatewayAmount = $response['amount'] ?? ($apiProcessor->getPaymentResult()['amount'] ?? null);
+        $gatewayAmount = is_array($gatewayAmount) ? $gatewayAmount : [];
+        $currency      = strtoupper(trim((string)($ngeniusOrder['currency'] ?? '')));
+
+        if ($currency === '') {
+            return null;
+        }
+
+        $gatewayCurrency = $gatewayAmount['currencyCode'] ?? null;
+
+        if (is_string($gatewayCurrency) && $gatewayCurrency !== '' && strtoupper($gatewayCurrency) !== $currency) {
+            return 'currency';
+        }
+
+        // A Pay by Link is sent for an amount the admin enters, which the module does not store,
+        // and an amount at the limit of the column may have been cut: neither is compared.
+        if ($this->isPayByLinkRow($ngeniusOrder) || (float)($ngeniusOrder['amount'] ?? 0) >= 99999999.9999) {
+            return null;
+        }
+
+        // Minor units, built exactly as the create-order request builds them.
+        $recorded = ValueFormatter::floatToIntRepresentation($currency, (float)$ngeniusOrder['amount']);
+
+        // The order must still be the one the payment was created for.
+        if (strtoupper(trim((string)($order['currency_code'] ?? ''))) !== $currency) {
+            return 'order currency';
+        }
+
+        if (ValueFormatter::floatToIntRepresentation($currency, (float)($order['total'] ?? 0)) !== $recorded) {
+            return 'order total';
+        }
+
+        // The gateway amount is compared for two-decimal currencies only. For the others the
+        // scale of the amount in the status reply is not certain, so it is not compared.
+        $gatewayValue = $gatewayAmount['value'] ?? null;
+
+        if (ValueFormatter::getCurrencyDecimals($currency) === 2
+            && is_numeric($gatewayValue)
+            && (float)$gatewayValue == floor((float)$gatewayValue)
+            && (int)$gatewayValue !== $recorded) {
+            return 'amount';
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array $ngeniusOrder row from the module's order table
+     *
+     * @return bool true when the row was created by sending a Pay by Link
+     */
+    private function isPayByLinkRow(array $ngeniusOrder): bool
+    {
+        $status = (string)($ngeniusOrder['status'] ?? '');
+
+        if ($status === NgeniusTools::NG_PBL_PENDING || $status === 'n-genius-PBL-Cron') {
+            return true;
+        }
+
+        $expiryDate = (string)($ngeniusOrder['expiry_date'] ?? '');
+
+        return $expiryDate !== '' && !str_starts_with($expiryDate, '0000-00-00');
+    }
+
+    /**
      * @param string $action
      * @param array $order
      * @param ApiProcessor $apiProcessor
@@ -616,18 +837,31 @@ class Ngenius extends Model
 
         $apiProcessor = new ApiProcessor($order_info);
 
-        if (!isset($this->session->data['order_id'])) {
-            $order = $this->fetchOrder("reference = '" . $this->db->escape($order_ref) . "'");
+        // The order is always the one the module recorded against this reference,
+        // whatever order the shopper's session holds.
+        $ngeniusOrders = $this->fetchOrder("reference = '" . $this->db->escape($order_ref) . "'");
+        $ngeniusOrder  = end($ngeniusOrders);
+        $order_id      = is_array($ngeniusOrder) ? (int)($ngeniusOrder['order_id'] ?? 0) : 0;
 
-            if (empty($order)) {
-                $this->response->redirect($this->url->link('checkout/failure'));
+        if ($order_id === 0) {
+            $this->ngenius->debug('N-GENIUS: No order is recorded for the returned payment reference, nothing recorded');
+
+            if ($apiProcessor->isPaymentConfirmed()) {
+                $this->ngenius->log(
+                    'N-GENIUS: The gateway confirmed a payment on reference ' . $order_ref
+                    . ', which no order is recorded against. Nothing was recorded.'
+                );
+                $this->flagUnrecordedPayment($order_ref, $order_info);
             }
-            $this->session->data['order_id'] = end(
-                                                   $order
-                                               )['order_id'] ?? null;
+
+            return ['redirect_url' => $this->url->link('checkout/failure')];
         }
 
-        $order = $this->model_checkout_order->getOrder($this->session->data['order_id']);
+        // The order of the reference is never put into the shopper's session: the reference
+        // alone does not show that the order is theirs.
+        $session_order_id = (int)($this->session->data['order_id'] ?? 0);
+
+        $order = $this->model_checkout_order->getOrder($order_id);
 
         if ($order) {
             if (is_array($order_info)) {
@@ -645,6 +879,14 @@ class Ngenius extends Model
                     $apiProcessor->processPaymentAction($action, $this->ngeniusState);
 
                     $data['redirect_url'] = $this->processOrder($order, $apiProcessor, $action);
+
+                    if ($session_order_id !== 0 && $session_order_id !== $order_id
+                        && $data['redirect_url'] === $this->url->link('checkout/success')) {
+                        // The session holds another, unpaid order. The success page empties the
+                        // cart of the order in the session, so that order is taken out of the
+                        // session and its cart is kept.
+                        unset($this->session->data['order_id']);
+                    }
                 }
             } else {
                 $data['error'] = $order_info;
@@ -769,9 +1011,16 @@ class Ngenius extends Model
 
             try {
                 $this->ngenius->debug("N-GENIUS: Processing {$logPrefix} order #" . $ngeniusOrder['order_id']);
-                $pendingStatus          = $ngeniusOrder['status'];
+                $pendingStatus = $ngeniusOrder['status'];
+
+                if (!$this->claimRow((int)$ngeniusOrder['nid'], (string)$pendingStatus, $statusLabel)) {
+                    // Settled by the shopper's return, or taken by another cron run, since the
+                    // list was read.
+                    $this->ngenius->debug("N-GENIUS: {$logPrefix} order already handled, skipped");
+                    continue;
+                }
+
                 $ngeniusOrder['status'] = $statusLabel;
-                $this->updateTable($ngeniusOrder, $ngeniusOrder['nid']);
 
                 $ngeniusReference = $ngeniusOrder['reference'];
                 $orderInfo        = $this->getNGeniusOrder($ngeniusReference);

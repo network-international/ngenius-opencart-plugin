@@ -1,5 +1,16 @@
 # Changelog
 
+## [[1.3.1]](https://github.com/network-international/ngenius-opencart-plugin/releases/tag/1.3.1)
+
+### Fixed
+
+- A returning payment is now always recorded against the order it was created for, and only when the payment reference, order number, amount and currency reported by the payment gateway match that order. If they do not match, or the order was changed after the payment was started, the order is not marked as paid, it keeps its status and the shopper is shown the payment failed page.
+- When the payment gateway confirms a payment that is not recorded, the order now gets a note in its history (the customer is not notified), the transaction report shows it with the status n-genius-Review, and an entry is written to the log even when debug logging is off. This also covers a shopper who starts the payment again and then pays on the earlier payment page.
+- An order is no longer recorded twice when its return link is opened several times at once, or at the same moment as the scheduled task.
+- A new payment can no longer be started for an order whose payment already has an outcome, so the payment details of a paid order are not replaced.
+- A shopper who returns from a payment for one order while another unpaid order is in progress keeps the cart of the unpaid order.
+- Choosing Continue Shopping on the hosted payment page now returns the shopper to the store with their cart and login kept, instead of an empty cart.
+
 ## [[1.3.0]](https://github.com/network-international/ngenius-opencart-plugin/releases/tag/1.3.0)
 
 ### Added

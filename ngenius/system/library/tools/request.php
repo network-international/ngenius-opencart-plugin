@@ -26,6 +26,7 @@ class Request
      */
     private \Opencart\System\Library\Ngenius $library;
     public const REDIRECT_EXTENSION_LITERAL = "extension/ngenius/payment/ngenius";
+    public const CANCEL_EXTENSION_LITERAL   = "extension/ngenius/payment/ngenius|cancel";
 
     /**
      *
@@ -128,7 +129,12 @@ class Request
                     ),
                     'skipConfirmationPage' => true,
                     'cancelUrl'            => self::sanitizeUrl(
-                        $this->library->url->link('checkout/checkout', '', true)
+                        str_replace('|', '%7C', $this->library->url->link(
+                            self::CANCEL_EXTENSION_LITERAL,
+                            'order_id=' . (int)$order['order_id'] . '&token='
+                            . $this->library->getCancelToken((int)$order['order_id']),
+                            true
+                        ))
                     ),
                     'cancelText'           => 'Continue Shopping',
                 ],

@@ -7,7 +7,7 @@
  */
 
 // Heading
-$_['heading_title'] = 'N-Genius Online by Network - 1.3.0';
+$_['heading_title'] = 'N-Genius Online by Network - 1.3.1';
 
 // Text
 $_['text_extension'] = 'Extensions';
